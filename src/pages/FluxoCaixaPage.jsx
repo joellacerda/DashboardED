@@ -264,7 +264,7 @@ function formatDescricao(nome) {
       const idSet = new Set(item.examesIds);
       return examesConvenio
         .filter((e) => idSet.has(e.id))
-        .sort((a, b) => (b.fluxoData || b.data || '').localeCompare(a.fluxoData || a.data || ''));
+        .sort((a, b) => (b.data || b.fluxoData || '').localeCompare(a.data || a.fluxoData || ''));
     }
 
     // 2. Fallback: match by destination and period
@@ -287,7 +287,7 @@ function formatDescricao(nome) {
         }
         return true;
       })
-      .sort((a, b) => (b.fluxoData || b.data || '').localeCompare(a.fluxoData || a.data || ''));
+      .sort((a, b) => (b.data || b.fluxoData || '').localeCompare(a.data || a.fluxoData || ''));
   }, [viewingConsolidadoItem, examesConvenio]);
 
   const filteredConsolidadoExames = useMemo(() => {
@@ -779,19 +779,28 @@ function formatDescricao(nome) {
               style={{
                 maxHeight: '380px',
                 overflowY: 'auto',
+                overflowX: 'hidden',
                 border: '1px solid var(--border-subtle)',
                 borderRadius: 'var(--radius-sm)',
               }}
             >
-              <table className="data-table" style={{ fontSize: 'var(--text-sm)' }}>
+              <table className="data-table exames-compact-table" style={{ fontSize: 'var(--text-sm)' }}>
+                <colgroup>
+                  <col style={{ width: '12%' }} />
+                  <col style={{ width: '26%' }} />
+                  <col style={{ width: '13%' }} />
+                  <col style={{ width: '16%' }} />
+                  <col style={{ width: '18%' }} />
+                  <col style={{ width: '15%' }} />
+                </colgroup>
                 <thead>
                   <tr>
-                    <th style={{ width: '90px' }}>Data</th>
+                    <th>Data</th>
                     <th>Paciente</th>
                     <th>Convênio</th>
                     <th>Médico</th>
                     <th>Exame</th>
-                    <th style={{ textAlign: 'right', width: '130px' }}>Entrada Clínica</th>
+                    <th style={{ textAlign: 'right' }}>Entrada Clínica</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -805,40 +814,73 @@ function formatDescricao(nome) {
                     filteredConsolidadoExames.map((ex) => {
                       const clinicaVal = Number(ex.fluxoValorLancado || ex.valorClinica || 0);
                       const procs = normalizeProcedimentosComplementares(ex.procedimentoComplementar);
+                      const pacienteNome = ex.paciente ? ex.paciente.toUpperCase() : '—';
+                      const convenioNome = ex.convenio ? ex.convenio.toUpperCase() : '—';
+                      const medicoNome = ex.medico ? ex.medico.toUpperCase() : '—';
+                      const exameNome = ex.exame ? ex.exame.toUpperCase() : '—';
                       return (
                         <tr key={ex.id}>
-                          <td>{formatDate(ex.fluxoData || ex.data)}</td>
-                          <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                            {ex.paciente ? ex.paciente.toUpperCase() : '—'}
+                          <td>{formatDate(ex.data || ex.fluxoData)}</td>
+                          <td
+                            style={{ fontWeight: 600, color: 'var(--text-primary)' }}
+                            title={pacienteNome}
+                          >
+                            {pacienteNome}
                           </td>
                           <td>
-                            <span className="badge badge-info" style={{ fontWeight: 600 }}>
-                              {ex.convenio ? ex.convenio.toUpperCase() : '—'}
+                            <span
+                              className="badge badge-info"
+                              style={{
+                                fontWeight: 600,
+                                maxWidth: '100%',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                display: 'inline-block',
+                                verticalAlign: 'middle',
+                              }}
+                              title={convenioNome}
+                            >
+                              {convenioNome}
                             </span>
                           </td>
-                          <td>
-                            <div>{ex.medico ? ex.medico.toUpperCase() : '—'}</div>
+                          <td title={medicoNome}>
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {medicoNome}
+                            </div>
                             {ex.temDivisaoMedico2 && ex.medico2 && (
-                              <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>
+                              <div
+                                style={{
+                                  fontSize: '10px',
+                                  color: 'var(--text-secondary)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={`c/ ${ex.medico2.toUpperCase()} (${ex.porcentagemMedico1 ?? 87.5}% / ${ex.porcentagemMedico2 ?? 12.5}%)`}
+                              >
                                 👥 c/ {ex.medico2.toUpperCase()} ({ex.porcentagemMedico1 ?? 87.5}% / {ex.porcentagemMedico2 ?? 12.5}%)
                               </div>
                             )}
                           </td>
-                          <td>
-                            {ex.exame ? ex.exame.toUpperCase() : '—'}
-                            {procs.map((proc) => {
-                              const tagLabel = proc === 'POLIPECTOMIA' ? 'P' : proc === 'MUCOSECTOMIA' ? 'M' : proc;
-                              return (
-                                <span
-                                  key={proc}
-                                  className="badge badge-info"
-                                  style={{ marginLeft: '0.35rem', fontSize: '10px', padding: '1px 5px' }}
-                                  title={proc}
-                                >
-                                  {tagLabel}
-                                </span>
-                              );
-                            })}
+                          <td title={procs.length > 0 ? `${exameNome} (${procs.join(', ')})` : exameNome}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', minWidth: 0 }}>
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {exameNome}
+                              </span>
+                              {procs.map((proc) => {
+                                const tagLabel = proc === 'POLIPECTOMIA' ? 'P' : proc === 'MUCOSECTOMIA' ? 'M' : proc;
+                                return (
+                                  <span
+                                    key={proc}
+                                    className="badge badge-info"
+                                    style={{ flexShrink: 0, fontSize: '10px', padding: '1px 5px' }}
+                                    title={proc}
+                                  >
+                                    {tagLabel}
+                                  </span>
+                                );
+                              })}
+                            </div>
                           </td>
                           <td style={{ textAlign: 'right', fontWeight: 600, color: 'var(--color-success)' }}>
                             {formatCurrency(clinicaVal)}
