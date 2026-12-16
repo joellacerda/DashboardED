@@ -11,6 +11,15 @@ export default function ConvenioFluxoModal({ isOpen, item, onClose, onSuccess })
     setFluxoPeriod,
     handleNavigateFluxoPeriod,
     handleFluxoDateChange,
+    handleFluxoValorChange,
+    recebimentos,
+    totalRecebimentos,
+    handleAddRecebimento,
+    handleRemoveRecebimento,
+    handleUpdateRecebimentoDate,
+    handleUpdateRecebimentoValor,
+    handleNavigateRecebimentoPeriod,
+    consolidationPreviews,
     fluxoForm,
     setFluxoForm,
     markTouched,
@@ -145,6 +154,15 @@ export default function ConvenioFluxoModal({ isOpen, item, onClose, onSuccess })
           setFluxoPeriod={setFluxoPeriod}
           handleNavigateFluxoPeriod={handleNavigateFluxoPeriod}
           handleFluxoDateChange={handleFluxoDateChange}
+          handleFluxoValorChange={handleFluxoValorChange}
+          recebimentos={recebimentos}
+          totalRecebimentos={totalRecebimentos}
+          handleAddRecebimento={handleAddRecebimento}
+          handleRemoveRecebimento={handleRemoveRecebimento}
+          handleUpdateRecebimentoDate={handleUpdateRecebimentoDate}
+          handleUpdateRecebimentoValor={handleUpdateRecebimentoValor}
+          handleNavigateRecebimentoPeriod={handleNavigateRecebimentoPeriod}
+          consolidationPreviews={consolidationPreviews}
           fluxoForm={fluxoForm}
           setFluxoForm={setFluxoForm}
           hasError={hasError}

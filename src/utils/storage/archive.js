@@ -44,6 +44,12 @@ function isItemEligibleForArchive(mod, item, cutoffDate) {
     if (item.fluxoData && item.fluxoData >= cutoffDate) {
       return false;
     }
+    if (
+      Array.isArray(item.fluxoRecebimentos) &&
+      item.fluxoRecebimentos.some((r) => r?.data && r.data >= cutoffDate)
+    ) {
+      return false;
+    }
   }
 
   return true;

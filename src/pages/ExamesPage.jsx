@@ -542,13 +542,29 @@ export default function ExamesPage() {
           exame: exameUpper,
           procedimentoComplementar: complUpper,
         };
-        if (existing.data !== form.data && form.data) {
+        const hasMultiRecebimentos =
+          Array.isArray(existing.fluxoRecebimentos) && existing.fluxoRecebimentos.length > 1;
+        if (existing.data !== form.data && form.data && !hasMultiRecebimentos) {
           try {
             const nextP = getAcquisitionPeriod(new Date(form.data.replace(/-/g, '/')));
             sanitizedForm.fluxoData = form.data;
             sanitizedForm.fluxoPeriodoStart = nextP.start;
             sanitizedForm.fluxoPeriodoEnd = nextP.end;
             sanitizedForm.fluxoPeriodoLabel = nextP.label;
+            if (
+              Array.isArray(existing.fluxoRecebimentos) &&
+              existing.fluxoRecebimentos.length === 1
+            ) {
+              sanitizedForm.fluxoRecebimentos = [
+                {
+                  ...existing.fluxoRecebimentos[0],
+                  data: form.data,
+                  periodoStart: nextP.start,
+                  periodoEnd: nextP.end,
+                  periodoLabel: nextP.label,
+                },
+              ];
+            }
           } catch {
             // ignore
           }
@@ -924,7 +940,10 @@ export default function ExamesPage() {
                               className="badge-fluxo-done"
                               title={
                                 item.isConvenio
-                                  ? `Consolidado em "${getConvenioFluxoDestino(item.convenio).display}" no Fluxo de Caixa`
+                                  ? Array.isArray(item.fluxoRecebimentos) &&
+                                    item.fluxoRecebimentos.length > 1
+                                    ? `Consolidado em "${getConvenioFluxoDestino(item.convenio).display}" em ${item.fluxoRecebimentos.length} datas: ${item.fluxoRecebimentos.map((r) => `${formatDate(r.data)} (${formatCurrency(r.valor)})`).join(' + ')}`
+                                    : `Consolidado em "${getConvenioFluxoDestino(item.convenio).display}" no Fluxo de Caixa`
                                   : 'Valor preenchido em Detalhes de Exames'
                               }
                             >

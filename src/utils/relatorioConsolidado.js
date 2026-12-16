@@ -11,6 +11,7 @@ import {
   downloadBlob,
 } from './helpers';
 import { calculateAllDoctorsRepasseInPeriod } from './repasseCalculation';
+import { getConvenioValorInPeriod } from './storage/convenios';
 
 /**
  * Consolidates full financial statements (DRE, Revenue, Deductions, Medical Repasses, Operational Expenses)
@@ -119,35 +120,52 @@ export function getConsolidatedFinancialReport(data = {}, period) {
 
   // 2. Exames de Convênio
   const conveniosRealizados = examesConvenio.filter((c) => isDateInPeriod(c.data, period));
-  const conveniosFaturados = examesConvenio.filter(
-    (c) => c.fluxoLancado && isDateInPeriod(c.fluxoData || c.data, period)
-  );
+  const conveniosFaturados = examesConvenio.filter((c) => {
+    if (!c.fluxoLancado) return false;
+    if (Array.isArray(c.fluxoRecebimentos) && c.fluxoRecebimentos.length > 0) {
+      return getConvenioValorInPeriod(c, period) > 0;
+    }
+    return isDateInPeriod(c.fluxoData || c.data, period);
+  });
 
   let faturamentoConvenios = 0;
   let honorariosConvenios = 0;
   let receitaClinicaConvenios = 0;
 
   conveniosFaturados.forEach((c) => {
+    const hasMultiRecebimentos =
+      Array.isArray(c.fluxoRecebimentos) && c.fluxoRecebimentos.length > 1;
+    const valPeriodoRecebimento = hasMultiRecebimentos
+      ? getConvenioValorInPeriod(c, period)
+      : null;
+
     const valClinicaExplicit =
       c.valorClinica !== undefined && c.valorClinica !== null && c.valorClinica !== ''
         ? Number(c.valorClinica) || 0
         : null;
     const valMedicoExplicit = Number(c.valorMedico || 0);
     const valFaturado =
-      Number(c.fluxoValorLancado) || ((valClinicaExplicit || 0) + valMedicoExplicit);
+      valPeriodoRecebimento !== null
+        ? valPeriodoRecebimento
+        : Number(c.fluxoValorLancado) || ((valClinicaExplicit || 0) + valMedicoExplicit);
     const repasseTotal =
       c.valorRepasse !== undefined && Number(c.valorRepasse) >= 0
         ? Number(c.valorRepasse)
         : (Number(c.valorRepasseMedico1 || 0) + Number(c.valorRepasseMedico2 || 0));
 
     faturamentoConvenios += valFaturado;
-    honorariosConvenios += repasseTotal;
+    const isPrimaryPeriod = isDateInPeriod(c.fluxoData || c.data, period);
+    if (!hasMultiRecebimentos || isPrimaryPeriod) {
+      honorariosConvenios += repasseTotal;
+    }
     // Se valorClinica foi definido explicitamente (ou fluxoValorLancado já representa a parte da clínica),
     // evita subtrair repasseTotal novamente do valor da clínica.
     const parteClinica =
-      valClinicaExplicit !== null && valClinicaExplicit > 0
-        ? valClinicaExplicit
-        : Math.max(0, valFaturado - repasseTotal);
+      valPeriodoRecebimento !== null
+        ? valPeriodoRecebimento
+        : valClinicaExplicit !== null && valClinicaExplicit > 0
+          ? valClinicaExplicit
+          : Math.max(0, valFaturado - repasseTotal);
     receitaClinicaConvenios += parteClinica;
   });
 

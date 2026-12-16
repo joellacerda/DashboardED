@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   normalizeConvenioName,
   getConvenioFluxoDestino,
+  getConvenioFluxoRecebimentos,
+  getConvenioValorInPeriod,
   syncConveniosFluxoConsolidado,
   syncConvenioToDetalhes,
   setData,
@@ -681,6 +683,142 @@ describe('detalhamento de exames por tag de pagamento consolidado', () => {
   it('inclui RETOSSIGMOIDOSCOPIA e COLOCAÇÃO DE BALÃO na lista padrão de exames realizáveis', () => {
     expect(DEFAULT_EXAMES).toContain('RETOSSIGMOIDOSCOPIA');
     expect(DEFAULT_EXAMES).toContain('COLOCAÇÃO DE BALÃO');
+  });
+
+  it('consolida exame pago em múltiplas datas/competências separadamente no Fluxo de Caixa (ex: parte em novembro e parte em dezembro)', () => {
+    const exameDividido = {
+      id: 'ex_cassi_split',
+      convenio: 'CASSI',
+      paciente: 'PACIENTE PARCIAL',
+      medico: 'DR. JOEL',
+      exame: 'COLONOSCOPIA',
+      data: '2026-10-20',
+      valorClinica: 773.04,
+      fluxoLancado: true,
+      fluxoValorLancado: 773.04,
+      fluxoData: '2026-11-15',
+      fluxoRecebimentos: [
+        {
+          id: 'rec_1',
+          data: '2026-11-15',
+          valor: 400.0,
+          periodoStart: '2026-10-16',
+          periodoEnd: '2026-11-15',
+          periodoLabel: '16/Out/2026 — 15/Nov/2026',
+        },
+        {
+          id: 'rec_2',
+          data: '2026-12-10',
+          valor: 373.04,
+          periodoStart: '2026-11-16',
+          periodoEnd: '2026-12-15',
+          periodoLabel: '16/Nov/2026 — 15/Dez/2026',
+        },
+      ],
+    };
+
+    setData(MODULES.examesConvenio, [exameDividido]);
+    const fluxo = syncConveniosFluxoConsolidado();
+
+    const coopendNov = fluxo.find(
+      (f) => f.convenioConsolidado === 'COOPEND' && f.periodoStart === '2026-10-16'
+    );
+    const coopendDez = fluxo.find(
+      (f) => f.convenioConsolidado === 'COOPEND' && f.periodoStart === '2026-11-16'
+    );
+
+    expect(coopendNov).toBeDefined();
+    expect(coopendNov.valor).toBe(400.0);
+    expect(coopendNov.examesIds).toEqual(['ex_cassi_split']);
+    expect(coopendNov.qtdExames).toBe(1);
+
+    expect(coopendDez).toBeDefined();
+    expect(coopendDez.valor).toBe(373.04);
+    expect(coopendDez.examesIds).toEqual(['ex_cassi_split']);
+    expect(coopendDez.qtdExames).toBe(1);
+
+    // Helpers de consulta por período retornam apenas a parcela de cada competência
+    expect(
+      getConvenioValorInPeriod(exameDividido, { start: '2026-10-16', end: '2026-11-15' })
+    ).toBe(400.0);
+    expect(
+      getConvenioValorInPeriod(exameDividido, { start: '2026-11-16', end: '2026-12-15' })
+    ).toBe(373.04);
+    expect(getConvenioFluxoRecebimentos(exameDividido)).toHaveLength(2);
+
+    // Relatório consolidado reflete apenas a parcela de cada competência
+    const relNov = getConsolidatedFinancialReport(
+      { examesConvenio: [exameDividido], fluxoCaixa: fluxo },
+      { start: '2026-10-16', end: '2026-11-15', label: '16/Out/2026 — 15/Nov/2026' }
+    );
+    const relDez = getConsolidatedFinancialReport(
+      { examesConvenio: [exameDividido], fluxoCaixa: fluxo },
+      { start: '2026-11-16', end: '2026-12-15', label: '16/Nov/2026 — 15/Dez/2026' }
+    );
+    expect(relNov.faturamentoConvenios).toBe(400.0);
+    expect(relDez.faturamentoConvenios).toBe(373.04);
+  });
+
+  it('soma múltiplos recebimentos do mesmo exame dentro da mesma competência sem duplicar o ID do exame', () => {
+    const exameMesmaComp = {
+      id: 'ex_unimed_dup',
+      convenio: 'UNIMED',
+      paciente: 'PACIENTE MESMA COMP',
+      data: '2026-10-20',
+      fluxoLancado: true,
+      fluxoValorLancado: 500.0,
+      fluxoData: '2026-10-25',
+      fluxoRecebimentos: [
+        { id: 'rec_1', data: '2026-10-25', valor: 200.0 },
+        { id: 'rec_2', data: '2026-11-10', valor: 300.0 },
+      ],
+    };
+
+    setData(MODULES.examesConvenio, [exameMesmaComp]);
+    const fluxo = syncConveniosFluxoConsolidado();
+
+    const unimedNov = fluxo.find(
+      (f) => f.convenioConsolidado === 'UNIMED' && f.periodoStart === '2026-10-16'
+    );
+    expect(unimedNov).toBeDefined();
+    expect(unimedNov.valor).toBe(500.0);
+    expect(unimedNov.examesIds).toEqual(['ex_unimed_dup']);
+    expect(unimedNov.qtdExames).toBe(1);
+    expect(unimedNov.data).toBe('2026-11-10');
+  });
+
+  it('remove a entrada consolidada da segunda competência quando a segunda data de recebimento é removida', () => {
+    const exameComDuas = {
+      id: 'ex_remove_rec',
+      convenio: 'BRADESCO',
+      paciente: 'PACIENTE AJUSTE',
+      data: '2026-10-20',
+      fluxoLancado: true,
+      fluxoValorLancado: 600.0,
+      fluxoData: '2026-11-10',
+      fluxoRecebimentos: [
+        { id: 'rec_1', data: '2026-11-10', valor: 350.0 },
+        { id: 'rec_2', data: '2026-12-05', valor: 250.0 },
+      ],
+    };
+
+    setData(MODULES.examesConvenio, [exameComDuas]);
+    let fluxo = syncConveniosFluxoConsolidado();
+    expect(fluxo.filter((f) => f.convenioConsolidado === 'COOPEND')).toHaveLength(2);
+
+    // Usuário remove o 2º recebimento
+    const exameAtualizado = {
+      ...exameComDuas,
+      fluxoValorLancado: 350.0,
+      fluxoRecebimentos: [{ id: 'rec_1', data: '2026-11-10', valor: 350.0 }],
+    };
+    setData(MODULES.examesConvenio, [exameAtualizado]);
+    fluxo = syncConveniosFluxoConsolidado();
+
+    const coopendEntries = fluxo.filter((f) => f.convenioConsolidado === 'COOPEND');
+    expect(coopendEntries).toHaveLength(1);
+    expect(coopendEntries[0].periodoStart).toBe('2026-10-16');
+    expect(coopendEntries[0].valor).toBe(350.0);
   });
 });
 

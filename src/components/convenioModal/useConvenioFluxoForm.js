@@ -9,12 +9,26 @@ import {
 } from '../../utils/helpers';
 import { useToast } from '../../contexts/ToastContext';
 import { validateDate, validateRequired, validatePositiveNumber } from '../../utils/validation';
-import { MODULES, getConvenioFluxoDestino } from '../../utils/storage';
+import {
+  MODULES,
+  getConvenioFluxoDestino,
+  getConvenioValorInPeriod,
+} from '../../utils/storage';
 
 function isConsultaExam(exame) {
   if (!exame) return false;
   const clean = String(exame).trim().toUpperCase();
   return clean === 'CONSULTA' || clean === 'RETORNO' || clean.startsWith('CONSULTA');
+}
+
+function getPeriodFromISO(dateStr, fallbackPeriod) {
+  if (dateStr) {
+    const parsed = new Date(String(dateStr).slice(0, 10) + 'T00:00:00');
+    if (!Number.isNaN(parsed.getTime())) {
+      return getAcquisitionPeriod(parsed);
+    }
+  }
+  return fallbackPeriod || getAcquisitionPeriod();
 }
 
 export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
@@ -30,6 +44,9 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
   const [fluxoPeriod, setFluxoPeriod] = useState(() => getAcquisitionPeriod());
   const [touched, setTouched] = useState({});
   const [submitted, setSubmitted] = useState(false);
+  const [recebimentos, setRecebimentos] = useState([
+    { id: 'rec_1', data: getTodayISO(), valor: '' },
+  ]);
   const [fluxoForm, setFluxoForm] = useState({
     data: getTodayISO(),
     nome: '',
@@ -55,18 +72,42 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
 
+  const totalRecebimentos = useMemo(() => {
+    return roundCurrency(
+      recebimentos.reduce((sum, rec) => sum + (parseFloat(rec.valor) || 0), 0)
+    );
+  }, [recebimentos]);
+
   const validationErrors = useMemo(() => {
     const errs = {};
-    const dateErr = validateDate(fluxoForm.data, 'Data do recebimento');
-    if (dateErr) errs.data = dateErr;
-
     const isConsulta = isConsultaExam(item?.exame);
-    const valorCandidate =
-      isConsulta && (fluxoForm.valor === '' || fluxoForm.valor === null || fluxoForm.valor === undefined)
-        ? '0'
-        : fluxoForm.valor;
-    const valorErr = validatePositiveNumber(valorCandidate, 'Valor a lançar', true);
-    if (valorErr) errs.valor = valorErr;
+    const isMulti = recebimentos.length > 1;
+
+    recebimentos.forEach((rec, idx) => {
+      const labelSuffix = isMulti ? ` (#${idx + 1})` : '';
+      const dateErr = validateDate(rec.data, `Data do recebimento${labelSuffix}`);
+      if (dateErr) {
+        errs[`rec_data_${rec.id}`] = dateErr;
+        if (idx === 0) errs.data = dateErr;
+      }
+
+      const valorCandidate =
+        !isMulti &&
+        isConsulta &&
+        (rec.valor === '' || rec.valor === null || rec.valor === undefined)
+          ? '0'
+          : rec.valor;
+      const allowZero = !isMulti;
+      const valorErr = validatePositiveNumber(
+        valorCandidate,
+        `Valor a lançar${labelSuffix}`,
+        allowZero
+      );
+      if (valorErr) {
+        errs[`rec_valor_${rec.id}`] = valorErr;
+        if (idx === 0) errs.valor = valorErr;
+      }
+    });
 
     const nomeErr = validateRequired(fluxoForm.nome, 'Descrição do lançamento');
     if (nomeErr) errs.nome = nomeErr;
@@ -102,16 +143,16 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
     }
 
     return errs;
-  }, [fluxoForm, item]);
+  }, [fluxoForm, recebimentos, item]);
 
   const hasError = (field) => Boolean((submitted || touched[field]) && validationErrors[field]);
 
   const medicosOptions = activeMedicosOptions;
   const destinoFluxo = useMemo(() => getConvenioFluxoDestino(item?.convenio), [item?.convenio]);
 
-  const currentConsolidatedEntry = useMemo(() => {
-    if (!destinoFluxo.key || !fluxoPeriod.start) return null;
-    const expectedSyncId = `conv_cons_${destinoFluxo.key.toLowerCase()}_${fluxoPeriod.start.replace(/-/g, '')}`;
+  const findConsolidatedEntryForPeriod = (periodObj) => {
+    if (!destinoFluxo.key || !periodObj?.start) return null;
+    const expectedSyncId = `conv_cons_${destinoFluxo.key.toLowerCase()}_${periodObj.start.replace(/-/g, '')}`;
     return fluxoList.find((f) => {
       if (!f) return false;
       if (f.id === expectedSyncId) return true;
@@ -121,11 +162,54 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
 
       const fPeriodStart = f.periodoStart || f.periodStart;
       if (fPeriodStart) {
-        return fPeriodStart === fluxoPeriod.start;
+        return fPeriodStart === periodObj.start;
       }
-      return isDateInPeriod(f.data, fluxoPeriod);
+      return isDateInPeriod(f.data, periodObj);
     });
-  }, [destinoFluxo.key, fluxoPeriod, fluxoList]);
+  };
+
+  const consolidationPreviews = useMemo(() => {
+    if (!destinoFluxo.key) return [];
+    const byPeriod = new Map();
+
+    recebimentos.forEach((rec) => {
+      const p = getPeriodFromISO(rec.data, fluxoPeriod);
+      if (!p || !p.start) return;
+      if (!byPeriod.has(p.start)) {
+        byPeriod.set(p.start, {
+          period: p,
+          valorNovo: 0,
+          qtdParcelas: 0,
+        });
+      }
+      const entry = byPeriod.get(p.start);
+      entry.valorNovo = roundCurrency(entry.valorNovo + (parseFloat(rec.valor) || 0));
+      entry.qtdParcelas += 1;
+    });
+
+    return Array.from(byPeriod.values())
+      .sort((a, b) => a.period.start.localeCompare(b.period.start))
+      .map((entry) => {
+        const consolidated = findConsolidatedEntryForPeriod(entry.period);
+        const currentValor = consolidated ? Number(consolidated.valor || 0) : 0;
+        const previousExamValor = item ? getConvenioValorInPeriod(item, entry.period) : 0;
+        const novoTotal = Math.max(
+          0,
+          roundCurrency(currentValor - previousExamValor + entry.valorNovo)
+        );
+        return {
+          ...entry,
+          currentConsolidatedValor: currentValor,
+          previousExamValor,
+          novoTotalConsolidado: novoTotal,
+        };
+      });
+  }, [destinoFluxo.key, recebimentos, fluxoPeriod, fluxoList, item]);
+
+  const currentConsolidatedEntry = useMemo(
+    () => findConsolidatedEntryForPeriod(fluxoPeriod),
+    [destinoFluxo.key, fluxoPeriod, fluxoList]
+  );
 
   const currentConsolidatedValor = currentConsolidatedEntry
     ? Number(currentConsolidatedEntry.valor || 0)
@@ -133,6 +217,7 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
 
   const isItemInSelectedFluxoPeriod = useMemo(() => {
     if (!item || !item.fluxoLancado) return false;
+    if (getConvenioValorInPeriod(item, fluxoPeriod) > 0) return true;
     if (Array.isArray(currentConsolidatedEntry?.examesIds)) {
       return currentConsolidatedEntry.examesIds.includes(item.id);
     }
@@ -187,13 +272,27 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
         : initialValorClinica;
     const initialData = item.fluxoData || item.data || getTodayISO();
 
-    let initPeriod = getAcquisitionPeriod();
-    if (initialData) {
-      const parsed = new Date(String(initialData).slice(0, 10) + 'T00:00:00');
-      if (!Number.isNaN(parsed.getTime())) {
-        initPeriod = getAcquisitionPeriod(parsed);
-      }
+    let initialRecebimentos;
+    if (Array.isArray(item.fluxoRecebimentos) && item.fluxoRecebimentos.length > 0) {
+      initialRecebimentos = item.fluxoRecebimentos.map((rec, idx) => ({
+        id: rec.id || `rec_${idx + 1}`,
+        data: rec.data || initialData,
+        valor: rec.valor !== undefined && rec.valor !== null ? String(rec.valor) : '',
+      }));
+    } else {
+      initialRecebimentos = [
+        {
+          id: 'rec_1',
+          data: initialData,
+          valor: initialValor,
+        },
+      ];
     }
+
+    setRecebimentos(initialRecebimentos);
+
+    const firstDate = initialRecebimentos[0]?.data || initialData;
+    const initPeriod = getPeriodFromISO(firstDate);
     setFluxoPeriod(initPeriod);
 
     const initialModo = item.modoPartilha || 'polipectomia';
@@ -221,11 +320,11 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
         : 50;
 
     setFluxoForm({
-      data: initialData,
+      data: firstDate,
       nome: destinoFluxo.display || 'COOPEND',
       categoria: 'Convênios / Repasses',
       tipo: 'entrada',
-      valor: initialValor,
+      valor: initialRecebimentos[0]?.valor ?? initialValor,
       valorClinica: initialValorClinica,
       valorMedico: initialValorMedico,
       percentualMedico: initialPct,
@@ -246,24 +345,31 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
     const nextPeriod = navigateAcquisitionPeriod(fluxoPeriod, direction);
     setFluxoPeriod(nextPeriod);
     const today = getTodayISO();
-    if (isDateInPeriod(today, nextPeriod)) {
-      setFluxoForm((prev) => ({ ...prev, data: today }));
-    } else {
-      setFluxoForm((prev) => ({ ...prev, data: nextPeriod.start }));
-    }
+    const nextDate = isDateInPeriod(today, nextPeriod) ? today : nextPeriod.start;
+    setFluxoForm((prev) => ({ ...prev, data: nextDate }));
+    setRecebimentos((prev) =>
+      prev.length > 0 ? [{ ...prev[0], data: nextDate }, ...prev.slice(1)] : prev
+    );
   };
 
   const handleFluxoDateChange = (dateVal) => {
     setFluxoForm((prev) => ({ ...prev, data: dateVal }));
+    setRecebimentos((prev) =>
+      prev.length > 0 ? [{ ...prev[0], data: dateVal }, ...prev.slice(1)] : prev
+    );
     if (dateVal) {
-      const parsed = new Date(String(dateVal).slice(0, 10) + 'T00:00:00');
-      if (!Number.isNaN(parsed.getTime())) {
-        const p = getAcquisitionPeriod(parsed);
-        if (p && p.start && p.end) {
-          setFluxoPeriod(p);
-        }
+      const p = getPeriodFromISO(dateVal, fluxoPeriod);
+      if (p && p.start && p.end) {
+        setFluxoPeriod(p);
       }
     }
+  };
+
+  const handleFluxoValorChange = (val) => {
+    setFluxoForm((prev) => ({ ...prev, valor: val }));
+    setRecebimentos((prev) =>
+      prev.length > 0 ? [{ ...prev[0], valor: val }, ...prev.slice(1)] : prev
+    );
   };
 
   const splitCalculations = useMemo(() => {
@@ -348,6 +454,81 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
     };
   }, [fluxoForm]);
 
+  const handleAddRecebimento = () => {
+    const lastRec = recebimentos[recebimentos.length - 1];
+    const lastPeriod = getPeriodFromISO(lastRec?.data, fluxoPeriod);
+    const nextPeriod = navigateAcquisitionPeriod(lastPeriod, 1);
+    const today = getTodayISO();
+    const suggestedDate = isDateInPeriod(today, nextPeriod) ? today : nextPeriod.start;
+    const remaining = roundCurrency(splitCalculations.direitoClinica - totalRecebimentos);
+    const suggestedValor = remaining > 0 ? remaining.toFixed(2) : '';
+
+    setRecebimentos((prev) => [
+      ...prev,
+      {
+        id: `rec_${Date.now()}_${prev.length + 1}`,
+        data: suggestedDate,
+        valor: suggestedValor,
+      },
+    ]);
+  };
+
+  const handleRemoveRecebimento = (recId) => {
+    setRecebimentos((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((r) => r.id !== recId);
+      if (next.length > 0) {
+        setFluxoForm((f) => ({ ...f, data: next[0].data, valor: next[0].valor }));
+        setFluxoPeriod(getPeriodFromISO(next[0].data, fluxoPeriod));
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateRecebimentoDate = (recId, dateVal) => {
+    setRecebimentos((prev) =>
+      prev.map((r, idx) => {
+        if (r.id !== recId) return r;
+        if (idx === 0) {
+          setFluxoForm((f) => ({ ...f, data: dateVal }));
+          if (dateVal) {
+            setFluxoPeriod(getPeriodFromISO(dateVal, fluxoPeriod));
+          }
+        }
+        return { ...r, data: dateVal };
+      })
+    );
+  };
+
+  const handleUpdateRecebimentoValor = (recId, valorVal) => {
+    setRecebimentos((prev) =>
+      prev.map((r, idx) => {
+        if (r.id !== recId) return r;
+        if (idx === 0) {
+          setFluxoForm((f) => ({ ...f, valor: valorVal }));
+        }
+        return { ...r, valor: valorVal };
+      })
+    );
+  };
+
+  const handleNavigateRecebimentoPeriod = (recId, direction) => {
+    setRecebimentos((prev) =>
+      prev.map((r, idx) => {
+        if (r.id !== recId) return r;
+        const currPeriod = getPeriodFromISO(r.data, fluxoPeriod);
+        const nextPeriod = navigateAcquisitionPeriod(currPeriod, direction);
+        const today = getTodayISO();
+        const nextDate = isDateInPeriod(today, nextPeriod) ? today : nextPeriod.start;
+        if (idx === 0) {
+          setFluxoPeriod(nextPeriod);
+          setFluxoForm((f) => ({ ...f, data: nextDate }));
+        }
+        return { ...r, data: nextDate };
+      })
+    );
+  };
+
   const handleSave = (e) => {
     if (e) e.preventDefault();
     setSubmitted(true);
@@ -357,7 +538,23 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
       return;
     }
     if (!item) return;
-    const valorLancado = Number(fluxoForm.valor);
+
+    const normalizedRecebimentos = recebimentos.map((rec, idx) => {
+      const p = getPeriodFromISO(rec.data, fluxoPeriod);
+      return {
+        id: rec.id || `rec_${idx + 1}`,
+        data: rec.data,
+        valor: roundCurrency(parseFloat(rec.valor) || 0),
+        periodoStart: p.start,
+        periodoEnd: p.end,
+        periodoLabel: p.label,
+      };
+    });
+
+    const totalValorLancado = roundCurrency(
+      normalizedRecebimentos.reduce((sum, r) => sum + r.valor, 0)
+    );
+    const primaryRec = normalizedRecebimentos[0];
     const displayNome = destinoFluxo.display || 'COOPEND';
 
     const updatedItem = {
@@ -385,18 +582,23 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
       valorRepasse:
         splitCalculations.repasseTotalMedicos > 0 ? roundCurrency(splitCalculations.repasseTotalMedicos) : 0,
       fluxoLancado: true,
-      fluxoValorLancado: roundCurrency(valorLancado),
-      fluxoData: fluxoForm.data,
-      fluxoPeriodoLabel: fluxoPeriod.label,
-      fluxoPeriodoStart: fluxoPeriod.start,
-      fluxoPeriodoEnd: fluxoPeriod.end,
+      fluxoValorLancado: totalValorLancado,
+      fluxoData: primaryRec.data,
+      fluxoPeriodoLabel: primaryRec.periodoLabel,
+      fluxoPeriodoStart: primaryRec.periodoStart,
+      fluxoPeriodoEnd: primaryRec.periodoEnd,
       fluxoNome: displayNome,
+      fluxoRecebimentos: normalizedRecebimentos,
     };
     updateItem(MODULES.examesConvenio, item.id, updatedItem);
     syncConvenioToDetalhes(updatedItem);
     syncConveniosFluxoConsolidado();
 
-    toast.success(`Partilha salva! Valor consolidado em "${displayNome}" no Fluxo de Caixa.`);
+    toast.success(
+      normalizedRecebimentos.length > 1
+        ? `Partilha salva! ${normalizedRecebimentos.length} recebimentos consolidados em "${displayNome}" no Fluxo de Caixa.`
+        : `Partilha salva! Valor consolidado em "${displayNome}" no Fluxo de Caixa.`
+    );
     if (onSuccess) onSuccess();
     onClose();
   };
@@ -406,6 +608,7 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
       ...item,
       fluxoLancado: false,
       fluxoValorLancado: 0,
+      fluxoRecebimentos: [],
     };
     updateItem(MODULES.examesConvenio, item.id, updatedItem);
     syncConvenioToDetalhes(updatedItem);
@@ -420,6 +623,15 @@ export function useConvenioFluxoForm({ isOpen, item, onClose, onSuccess }) {
     setFluxoPeriod,
     handleNavigateFluxoPeriod,
     handleFluxoDateChange,
+    handleFluxoValorChange,
+    recebimentos,
+    totalRecebimentos,
+    handleAddRecebimento,
+    handleRemoveRecebimento,
+    handleUpdateRecebimentoDate,
+    handleUpdateRecebimentoValor,
+    handleNavigateRecebimentoPeriod,
+    consolidationPreviews,
     fluxoForm,
     setFluxoForm,
     touched,

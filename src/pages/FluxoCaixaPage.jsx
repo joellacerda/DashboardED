@@ -17,7 +17,13 @@ import Pagination from '../components/Pagination';
 import PeriodSelector from '../components/PeriodSelector';
 import { useToast } from '../contexts/ToastContext';
 import { validateDate, validateRequired, validatePositiveNumber } from '../utils/validation';
-import { MODULES, getConvenioFluxoDestino } from '../utils/storage';
+import {
+  MODULES,
+  getConvenioFluxoDestino,
+  getConvenioValorInPeriod,
+  getConvenioRecebimentosInPeriod,
+  getConvenioFluxoRecebimentos,
+} from '../utils/storage';
 
 const CATEGORIAS_ENTRADA = [
   'Exames / Procedimentos',
@@ -282,8 +288,7 @@ function formatDescricao(nome) {
         const destino = getConvenioFluxoDestino(e.convenio);
         if (destino.key !== targetKey) return false;
         if (pStart && pEnd) {
-          const paymentDate = e.fluxoData || e.data;
-          return isDateInPeriod(paymentDate, { start: pStart, end: pEnd });
+          return getConvenioValorInPeriod(e, { start: pStart, end: pEnd }) > 0;
         }
         return true;
       })
@@ -692,10 +697,17 @@ function formatDescricao(nome) {
               Total: <strong>{consolidadoExamesList.length}</strong> exame(s) | Entrada Clínica no Caixa:{' '}
               <strong style={{ color: 'var(--color-success)', fontSize: 'var(--text-base)' }}>
                 {formatCurrency(
-                  consolidadoExamesList.reduce(
-                    (s, e) => s + Number(e.fluxoValorLancado || e.valorClinica || 0),
-                    0
-                  )
+                  consolidadoExamesList.reduce((s, e) => {
+                    const pStart =
+                      viewingConsolidadoItem?.periodoStart || viewingConsolidadoItem?.periodStart;
+                    const pEnd =
+                      viewingConsolidadoItem?.periodoEnd || viewingConsolidadoItem?.periodEnd;
+                    const val =
+                      pStart && pEnd
+                        ? getConvenioValorInPeriod(e, { start: pStart, end: pEnd })
+                        : Number(e.fluxoValorLancado || e.valorClinica || 0);
+                    return s + val;
+                  }, 0)
                 )}
               </strong>
             </div>
@@ -812,7 +824,20 @@ function formatDescricao(nome) {
                     </tr>
                   ) : (
                     filteredConsolidadoExames.map((ex) => {
-                      const clinicaVal = Number(ex.fluxoValorLancado || ex.valorClinica || 0);
+                      const pStart =
+                        viewingConsolidadoItem?.periodoStart || viewingConsolidadoItem?.periodStart;
+                      const pEnd =
+                        viewingConsolidadoItem?.periodoEnd || viewingConsolidadoItem?.periodEnd;
+                      const consolidadoPeriodObj =
+                        pStart && pEnd ? { start: pStart, end: pEnd } : null;
+                      const clinicaVal = consolidadoPeriodObj
+                        ? getConvenioValorInPeriod(ex, consolidadoPeriodObj)
+                        : Number(ex.fluxoValorLancado || ex.valorClinica || 0);
+                      const allRecs = getConvenioFluxoRecebimentos(ex);
+                      const periodRecs = consolidadoPeriodObj
+                        ? getConvenioRecebimentosInPeriod(ex, consolidadoPeriodObj)
+                        : [];
+                      const isParcial = allRecs.length > 1;
                       const procs = normalizeProcedimentosComplementares(ex.procedimentoComplementar);
                       const pacienteNome = ex.paciente ? ex.paciente.toUpperCase() : '—';
                       const convenioNome = ex.convenio ? ex.convenio.toUpperCase() : '—';
@@ -883,7 +908,19 @@ function formatDescricao(nome) {
                             </div>
                           </td>
                           <td style={{ textAlign: 'right', fontWeight: 600, color: 'var(--color-success)' }}>
-                            {formatCurrency(clinicaVal)}
+                            <div>{formatCurrency(clinicaVal)}</div>
+                            {isParcial && (
+                              <div
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 500,
+                                  color: 'var(--text-secondary)',
+                                }}
+                                title={`Pagamento dividido em ${allRecs.length} datas (${allRecs.map((r) => `${formatDate(r.data)}: ${formatCurrency(r.valor)}`).join(' | ')})`}
+                              >
+                                Parcial ({periodRecs.map((r) => formatDate(r.data)).join(', ')})
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );

@@ -72,12 +72,17 @@ export function getConvenioFluxoDestino(raw) {
 export function syncConvenioToDetalhes(convenioItem, forceOverride = false) {
   if (!convenioItem || !convenioItem.id) return null;
 
+  const hasRecebimentos =
+    Array.isArray(convenioItem.fluxoRecebimentos) &&
+    convenioItem.fluxoRecebimentos.some((r) => Number(r?.valor) > 0);
+
   const hasDivisao =
     Number(convenioItem.valorClinica) > 0 ||
     Number(convenioItem.valorMedico) > 0 ||
     Boolean(convenioItem.fluxoLancado) ||
     Number(convenioItem.valorRepasse) > 0 ||
-    Number(convenioItem.fluxoValorLancado) > 0;
+    Number(convenioItem.fluxoValorLancado) > 0 ||
+    hasRecebimentos;
 
   const detalhesList = getData(MODULES.detalhesExames) || [];
   const syncId = `conv_${convenioItem.id}`;
@@ -279,69 +284,165 @@ export function removeConvenioFromDetalhes(convenioId, force = false) {
   }
 }
 
+function resolveReceiptPeriod(dateStr, pStart, pEnd, pLabel) {
+  if (pStart && pEnd && isDateInPeriod(dateStr, { start: pStart, end: pEnd })) {
+    if (pLabel) {
+      return { start: pStart, end: pEnd, label: pLabel };
+    }
+    const parsedFromStart = new Date(String(pStart).slice(0, 10) + 'T00:00:00');
+    const derived = !Number.isNaN(parsedFromStart.getTime())
+      ? getAcquisitionPeriod(parsedFromStart)
+      : getAcquisitionPeriod();
+    return { start: pStart, end: pEnd, label: derived.label };
+  }
+  const parsedDate = new Date(String(dateStr).slice(0, 10) + 'T00:00:00');
+  const p = !Number.isNaN(parsedDate.getTime())
+    ? getAcquisitionPeriod(parsedDate)
+    : getAcquisitionPeriod();
+  return { start: p.start, end: p.end, label: p.label };
+}
+
+/**
+ * Retorna a lista normalizada de recebimentos (parcelas/datas) de um exame de convênio.
+ * Mantém compatibilidade retroativa com registros legados que possuem apenas fluxoData/fluxoValorLancado.
+ */
+export function getConvenioFluxoRecebimentos(item, options = {}) {
+  const { includeZero = false } = options;
+  if (!item) return [];
+
+  if (Array.isArray(item.fluxoRecebimentos) && item.fluxoRecebimentos.length > 0) {
+    return item.fluxoRecebimentos
+      .map((rec, idx) => {
+        if (!rec) return null;
+        const valor = roundCurrency(Number(rec.valor) || 0);
+        if (valor <= 0 && !includeZero) return null;
+        const paymentDate = rec.data || item.fluxoData || item.data || getTodayISO();
+        const period = resolveReceiptPeriod(
+          paymentDate,
+          rec.periodoStart,
+          rec.periodoEnd,
+          rec.periodoLabel
+        );
+        return {
+          id: rec.id || `rec_${idx + 1}`,
+          data: paymentDate,
+          valor,
+          periodoStart: period.start,
+          periodoEnd: period.end,
+          periodoLabel: period.label,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  const isLancado = Boolean(
+    item.fluxoLancado ||
+    (item.fluxoValorLancado !== undefined && Number(item.fluxoValorLancado) > 0) ||
+    (item.valorClinica !== undefined && item.valorClinica !== '' && Number(item.valorClinica) > 0)
+  );
+  if (!isLancado) return [];
+
+  const valorLancado =
+    Number(item.fluxoValorLancado) > 0
+      ? Number(item.fluxoValorLancado)
+      : Number(item.valorClinica) || 0;
+  if (valorLancado <= 0 && !includeZero) return [];
+
+  const paymentDate = item.fluxoData || item.data || getTodayISO();
+  const period = resolveReceiptPeriod(
+    paymentDate,
+    item.fluxoPeriodoStart,
+    item.fluxoPeriodoEnd,
+    item.fluxoPeriodoLabel
+  );
+
+  return [
+    {
+      id: 'rec_1',
+      data: paymentDate,
+      valor: roundCurrency(valorLancado),
+      periodoStart: period.start,
+      periodoEnd: period.end,
+      periodoLabel: period.label,
+    },
+  ];
+}
+
+/**
+ * Retorna os recebimentos de um exame de convênio que pertencem ao período financeiro informado.
+ */
+export function getConvenioRecebimentosInPeriod(item, period) {
+  if (!item || !period || !period.start || !period.end) return [];
+  const recebimentos = getConvenioFluxoRecebimentos(item);
+  return recebimentos.filter((rec) => {
+    if (rec.periodoStart && period.start) {
+      return rec.periodoStart === period.start;
+    }
+    return isDateInPeriod(rec.data, period);
+  });
+}
+
+/**
+ * Retorna o valor total recebido de um exame de convênio dentro de um período financeiro específico.
+ */
+export function getConvenioValorInPeriod(item, period) {
+  const recs = getConvenioRecebimentosInPeriod(item, period);
+  return roundCurrency(recs.reduce((sum, r) => sum + (Number(r.valor) || 0), 0));
+}
+
 /**
  * Sincroniza exames de convênio lançados em entradas consolidadas no Fluxo de Caixa ("UNIMED" e "COOPEND").
+ * Suporta múltiplos recebimentos em datas/competências distintas por exame (fluxoRecebimentos).
  */
 export function syncConveniosFluxoConsolidado() {
   try {
     const convenios = getData(MODULES.examesConvenio) || [];
     const fluxoList = getData(MODULES.fluxoCaixa) || [];
 
-    // Agrupa exames de convênio lançados por (convenioKey, periodStart)
+    // Agrupa recebimentos de exames de convênio lançados por (convenioKey, periodStart)
     const groups = new Map();
 
     convenios.forEach((item) => {
       if (!item || !item.id) return;
-      const isLancado = Boolean(
-        item.fluxoLancado ||
-        (item.fluxoValorLancado !== undefined && Number(item.fluxoValorLancado) > 0) ||
-        (item.valorClinica !== undefined && item.valorClinica !== '' && Number(item.valorClinica) > 0)
-      );
-      if (!isLancado) return;
-
-      const valorLancado = Number(item.fluxoValorLancado) > 0
-        ? Number(item.fluxoValorLancado)
-        : Number(item.valorClinica) || 0;
-      if (valorLancado <= 0) return;
+      const recebimentos = getConvenioFluxoRecebimentos(item);
+      if (recebimentos.length === 0) return;
 
       const destino = getConvenioFluxoDestino(item.convenio);
       if (!destino.key) return;
 
-      const paymentDate = item.fluxoData || item.data || getTodayISO();
-      let pStart = item.fluxoPeriodoStart;
-      let pEnd = item.fluxoPeriodoEnd;
-      let pLabel = item.fluxoPeriodoLabel;
+      recebimentos.forEach((rec) => {
+        if (!rec || rec.valor <= 0) return;
 
-      if (!pStart || !pEnd || !isDateInPeriod(paymentDate, { start: pStart, end: pEnd })) {
-        const parsedDate = new Date(String(paymentDate).slice(0, 10) + 'T00:00:00');
-        const p = !Number.isNaN(parsedDate.getTime())
-          ? getAcquisitionPeriod(parsedDate)
-          : getAcquisitionPeriod();
-        pStart = p.start;
-        pEnd = p.end;
-        pLabel = p.label;
-      }
+        const pStart = rec.periodoStart;
+        const pEnd = rec.periodoEnd;
+        const pLabel = rec.periodoLabel;
+        const paymentDate = rec.data;
 
-      const groupKey = `${destino.key}_${pStart}`;
-      if (!groups.has(groupKey)) {
-        groups.set(groupKey, {
-          convenioKey: destino.key,
-          displayNome: destino.display,
-          periodStart: pStart,
-          periodEnd: pEnd,
-          periodLabel: pLabel,
-          totalValor: 0,
-          latestDate: paymentDate,
-          examIds: [],
-        });
-      }
+        const groupKey = `${destino.key}_${pStart}`;
+        if (!groups.has(groupKey)) {
+          groups.set(groupKey, {
+            convenioKey: destino.key,
+            displayNome: destino.display,
+            periodStart: pStart,
+            periodEnd: pEnd,
+            periodLabel: pLabel,
+            totalValor: 0,
+            latestDate: paymentDate,
+            examIds: [],
+            examIdSet: new Set(),
+          });
+        }
 
-      const grp = groups.get(groupKey);
-      grp.totalValor += valorLancado;
-      grp.examIds.push(item.id);
-      if (paymentDate > grp.latestDate) {
-        grp.latestDate = paymentDate;
-      }
+        const grp = groups.get(groupKey);
+        grp.totalValor += rec.valor;
+        if (!grp.examIdSet.has(item.id)) {
+          grp.examIdSet.add(item.id);
+          grp.examIds.push(item.id);
+        }
+        if (paymentDate > grp.latestDate) {
+          grp.latestDate = paymentDate;
+        }
+      });
     });
 
     let fluxoChanged = false;
